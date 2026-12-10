@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <map>
@@ -61,6 +62,22 @@ struct HttpResponse {
   int status_code;
   std::string body;
 };
+
+/// One HTTP request to the server. It runs in the HTTP worker task, so everything it needs is copied in on
+/// the main loop: it reads nothing the main loop may change meanwhile.
+struct HttpCall {
+  bool post{false};
+  std::string base;  // base_url() when the request was made
+  std::string path;
+  std::string body;   // POST only, JSON
+  std::string token;  // sent as a Bearer token when not empty
+  bool tls{false};
+  std::string host;
+  uint16_t port{0};
+};
+
+/// What the HTTP request in flight is for; its reply is handled on the main loop.
+enum class HttpJob : uint8_t { NONE = 0, LOGIN, ACCESS_REQUEST, ACCESS_POLL, VALIDATE_TOKEN, METADATA };
 
 /// Coarse access state for consumers that need to tell the user what to do.
 enum class SignalKAccessState { NO_TOKEN = 0, PENDING_APPROVAL = 1, DENIED = 2, AUTHORIZED = 3 };
@@ -204,8 +221,10 @@ class SignalK : public PollingComponent {
   virtual bool send(const std::string &msg) = 0;
   virtual bool is_connected() const = 0;
 
-  virtual HttpResponse get(const std::string &path) = 0;
-  virtual HttpResponse post(const std::string &path, const std::string &msg) = 0;
+  /// Makes one HTTP request and waits for its reply (status <= 0: no reply). Runs in the HTTP worker, never
+  /// on the main loop: looking up a server's name that isn't on the network alone takes longer than the
+  /// task watchdog allows. It may use only `call` and tls_trust().
+  virtual HttpResponse perform(const HttpCall &call) = 0;
 
  protected:
   // Transport hand-off (safe from any thread): the WebSocket client task/thread only queues;
@@ -239,7 +258,25 @@ class SignalK : public PollingComponent {
   /// A server-dependent search for _signalk-https too.
   bool search_tls() const { return tls_mode_ != SignalKTlsMode::OFF; }
   void sync_metadata();
-  bool sync_metadata_of(SignalkSubscriber *subscriber);
+  void sync_metadata_of(SignalkSubscriber *subscriber);
+  /// Fills in what the server lacks from its metadata reply; false to try again later.
+  bool apply_metadata_reply(SignalkSubscriber *subscriber, const HttpResponse &response);
+
+  // The HTTP worker (one request at a time). The main loop starts a request and handles its reply in
+  // loop(); the worker task only runs perform().
+  /// Hands a request to the worker, started when needed. False while another one is in flight, or when the
+  /// worker can't be started (it is tried again later).
+  bool start_http(HttpJob job, bool post, const std::string &path, std::string body = std::string());
+  bool http_busy() const { return http_job_ != HttpJob::NONE; }
+  /// The reply of the finished request, if any, to its handler (main loop).
+  void poll_http();
+  void on_login_reply(const HttpResponse &response);
+  void on_access_request_reply(const HttpResponse &response);
+  void on_access_poll_reply(const HttpResponse &response);
+  void on_validate_reply(const HttpResponse &response);
+  void on_metadata_reply(const HttpResponse &response);
+  /// The worker task's body: runs the requests it is given, and ends after a while without one.
+  void http_worker_run();
   void handle_forwarded_put(const ForwardedPut &put);
 
   std::map<std::string, SignalKPutHandler> put_handlers_;
@@ -309,6 +346,23 @@ class SignalK : public PollingComponent {
   SignalKPreferedAccessMethod prefered_access_method_{SignalKPreferedAccessMethod::REQUEST_ACCESS};
   SignalKRequestAccessState request_access_state_{SignalKRequestAccessState::UNKNOWN};
   SignalKLoginState login_state_{SignalKLoginState::UNKNOWN};
+
+  // The HTTP request in flight (main loop only). A reply that comes after the server or the token changed
+  // is dropped: it belongs to the request's server.
+  HttpJob http_job_{HttpJob::NONE};
+  std::string http_base_;
+  std::string http_token_;
+  std::string http_meta_path_;  // the path a METADATA request is for
+  // Shared with the worker task, under http_mutex_.
+  std::mutex http_mutex_;
+  bool http_worker_running_{false};
+  std::optional<HttpCall> http_call_;
+  std::optional<HttpResponse> http_reply_;
+#ifdef USE_ESP32
+  void *http_task_{nullptr};  // its TaskHandle_t, woken with a task notification
+#else
+  std::condition_variable http_cv_;
+#endif
 };
 
 /// Holds the metadata of a path the device publishes with signalk.publish_delta. It never receives values.

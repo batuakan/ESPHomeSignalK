@@ -75,13 +75,13 @@ static bool fetch_certificate(const std::string &host, uint16_t port, std::strin
   return ok;
 }
 
-bool SignalKx86::ensure_certificate() {
-  if (!tls_ || !tls_trust().ca_pem().empty())
+bool SignalKx86::ensure_certificate(bool tls, const std::string &host, uint16_t port) {
+  if (!tls || !tls_trust().ca_pem().empty())
     return true;
   std::string pem;
   Fingerprint fp{};
-  if (!fetch_certificate(host_, port_, pem, fp)) {
-    ESP_LOGW(TAG, "Could not read the certificate of %s:%u", host_.c_str(), port_);
+  if (!fetch_certificate(host, port, pem, fp)) {
+    ESP_LOGW(TAG, "Could not read the certificate of %s:%u", host.c_str(), port);
     return false;
   }
   if (!tls_trust().check(fp))
@@ -100,7 +100,7 @@ static ix::SocketTLSOptions pinned_tls_options() {
 
 bool SignalKx86::connect(const std::string &path) {
   ESP_LOGD(TAG, "Connect (ix::WebSocket)");
-  if (!ensure_certificate())
+  if (!ensure_certificate(tls_, host_, port_))
     return false;
   char port_buf[6];
   snprintf(port_buf, sizeof(port_buf), "%u", static_cast<unsigned>(port_));
@@ -162,51 +162,25 @@ bool SignalKx86::send(const std::string &msg) {
   return true;
 }
 
-HttpResponse SignalKx86::post(const std::string &path, const std::string &msg) {
-  // This is a stub implementation using ix::WebSocket for x86 (not ESP-IDF).
-  // ix::WebSocket does not support HTTP POST, so we use ix::HttpClient for HTTP requests.
-  if (!ensure_certificate())
+HttpResponse SignalKx86::perform(const HttpCall &call) {
+  if (!ensure_certificate(call.tls, call.host, call.port))
     return HttpResponse{-1, ""};
   ix::HttpClient http_client;
-  if (tls_)
+  if (call.tls)
     http_client.setTLSOptions(pinned_tls_options());
-  std::string url = base_url() + path;
-
+  const std::string url = call.base + call.path;
   ix::HttpRequestArgsPtr args = http_client.createRequest();
-
-  // Custom headers can be set
+  // As on the ESP32 (2 s, 5 s over HTTPS); ixwebsocket would wait up to 30 minutes for a silent server.
+  args->connectTimeout = call.tls ? 5 : 2;
+  args->transferTimeout = call.tls ? 5 : 2;
   ix::WebSocketHttpHeaders headers;
-  if (!token_.empty()) {
-    auto auth = "Bearer " + token_;
-    headers["Authorization"] = auth;
-  }
-  headers["Content-Type"] = "application/json";
+  if (!call.token.empty())
+    headers["Authorization"] = "Bearer " + call.token;
+  if (call.post)
+    headers["Content-Type"] = "application/json";
   args->extraHeaders = headers;
 
-  auto response = http_client.post(url, msg, args);
-  HttpResponse res;
-  res.status_code = response->statusCode;
-  res.body = response->body;
-  return res;
-}
-
-HttpResponse SignalKx86::get(const std::string &path) {
-  if (!ensure_certificate())
-    return HttpResponse{-1, ""};
-  ix::HttpClient http_client;
-  if (tls_)
-    http_client.setTLSOptions(pinned_tls_options());
-  std::string url = base_url() + path;
-  ix::HttpRequestArgsPtr args = http_client.createRequest();
-  // Custom headers can be set
-  ix::WebSocketHttpHeaders headers;
-  if (!token_.empty()) {
-    auto auth = "Bearer " + token_;
-    headers["Authorization"] = auth;
-  }
-  args->extraHeaders = headers;
-
-  auto response = http_client.get(url, args);
+  auto response = call.post ? http_client.post(url, call.body, args) : http_client.get(url, args);
   HttpResponse res;
   res.status_code = response->statusCode;
   res.body = response->body;
