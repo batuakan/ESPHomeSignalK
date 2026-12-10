@@ -57,64 +57,32 @@ void SignalKArduino::disconnect() {
 // No TLS on the Arduino framework (`tls:` is refused there): only plain HTTP servers are looked for.
 DiscoveryPoll SignalKArduino::poll_discovery(std::vector<ServerCandidate> &found) { return mdns_.poll(found, false); }
 
-HttpResponse SignalKArduino::post(const std::string &path, const std::string &msg) {
+HttpResponse SignalKArduino::perform(const HttpCall &call) {
   HttpResponse resp;
-
-  String url = "http://" + String(host_.c_str()) + ":" + String(port_) + String(path.c_str());
+  String url = String(call.base.c_str()) + String(call.path.c_str());
   HTTPClient http;
-
   if (!http.begin(url)) {
     resp.status_code = -1;
     resp.body = "Failed to init HTTP client";
     return resp;
   }
-
-  if (!token_.empty()) {
-    auth_header_ = "Bearer " + token_;
-    http.addHeader("Authorization", auth_header_.c_str());
+  if (!call.token.empty()) {
+    String auth = String("Bearer ") + call.token.c_str();
+    http.addHeader("Authorization", auth);
   }
-
-  http.addHeader("Content-Type", "application/json");
-
-  int httpCode = http.POST((uint8_t *) msg.c_str(), msg.length());
-
+  int httpCode;
+  if (call.post) {
+    http.addHeader("Content-Type", "application/json");
+    httpCode = http.POST((uint8_t *) call.body.c_str(), call.body.length());
+  } else {
+    httpCode = http.GET();
+  }
   resp.status_code = httpCode;
   if (httpCode > 0) {
     resp.body = http.getString().c_str();
   } else {
-    resp.body = "HTTP POST failed: " + std::string(http.errorToString(httpCode).c_str());
+    resp.body = "HTTP request failed: " + std::string(http.errorToString(httpCode).c_str());
   }
-
-  http.end();
-  return resp;
-}
-
-HttpResponse SignalKArduino::get(const std::string &path) {
-  HttpResponse resp;
-
-  String url = "http://" + String(host_.c_str()) + ":" + String(port_) + String(path.c_str());
-  HTTPClient http;
-
-  if (!http.begin(url)) {
-    resp.status_code = -1;
-    resp.body = "Failed to init HTTP client";
-    return resp;
-  }
-
-  if (!token_.empty()) {
-    auth_header_ = "Bearer " + token_;
-    http.addHeader("Authorization", auth_header_.c_str());
-  }
-
-  int httpCode = http.GET();
-
-  resp.status_code = httpCode;
-  if (httpCode > 0) {
-    resp.body = http.getString().c_str();
-  } else {
-    resp.body = "HTTP GET failed: " + std::string(http.errorToString(httpCode).c_str());
-  }
-
   http.end();
   return resp;
 }

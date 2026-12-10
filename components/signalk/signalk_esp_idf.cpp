@@ -256,77 +256,44 @@ bool SignalKEspIdf::send(const std::string &msg) {
   return true;
 }
 
-HttpResponse SignalKEspIdf::post(const std::string &path, const std::string &msg) {
+HttpResponse SignalKEspIdf::perform(const HttpCall &call) {
   ResponseBuffer responseBuffer;
-  std::string url = base_url() + path;
+  const std::string url = call.base + call.path;
+  ESP_LOGV(TAG, "%s %s", call.post ? "POST" : "GET", url.c_str());
   esp_http_client_config_t config = {
       .url = url.c_str(),
-      .method = HTTP_METHOD_POST,
-      .timeout_ms = tls_ ? HTTPS_TIMEOUT_MS : HTTP_TIMEOUT_MS,
-      .event_handler = _http_event_handler,
-      .user_data = &responseBuffer,
-
-  };
-  config.crt_bundle_attach = tls_attach_fn();
-
-  esp_http_client_handle_t client = esp_http_client_init(&config);
-  // if (auth.empty()) {
-  //   ESP_LOGW(TAG, "No authorization token provided");
-  // } else {
-  //   esp_http_client_set_header(client, "Authorization", auth.c_str());
-  // }
-  esp_http_client_set_header(client, "Content-Type", "application/json");
-  esp_http_client_set_post_field(client, msg.c_str(), msg.length());
-  esp_err_t err = esp_http_client_perform(client);
-
-  HttpResponse resp;
-  resp.status_code = esp_http_client_get_status_code(client);
-  // this->content_length = esp_http_client_get_content_length(client);
-
-  // ESP_LOGI(TAG, "POST Status = %d, content_length = %d", status, this->content_length);
-  // ESP_LOGI(TAG, "POST Response = %s", responseBuffer);
-  esp_http_client_cleanup(client);
-  if (responseBuffer.truncated)
-    ESP_LOGW(TAG, "HTTP response for %s truncated to %u bytes", path.c_str(), (unsigned) MAX_HTTP_RESPONSE_BYTES);
-  resp.body = std::move(responseBuffer.body);
-  return resp;
-}
-
-HttpResponse SignalKEspIdf::get(const std::string &path) {
-  ResponseBuffer responseBuffer;
-  std::string url = base_url() + path;
-  ESP_LOGD(TAG, "GET %s", url.c_str());
-  esp_http_client_config_t config = {
-      .url = url.c_str(),
-      .method = HTTP_METHOD_GET,
-      .timeout_ms = tls_ ? HTTPS_TIMEOUT_MS : HTTP_TIMEOUT_MS,
+      .method = call.post ? HTTP_METHOD_POST : HTTP_METHOD_GET,
+      .timeout_ms = call.tls ? HTTPS_TIMEOUT_MS : HTTP_TIMEOUT_MS,
       .event_handler = _http_event_handler,
       .user_data = &responseBuffer,
   };
-  config.crt_bundle_attach = tls_attach_fn();
+  config.crt_bundle_attach = call.tls ? &signalk::tls_attach : nullptr;
 
   esp_http_client_handle_t client = esp_http_client_init(&config);
-  if (token_.empty()) {
-    // Normal while access is requested (it polls every second), so only at verbose level.
-    ESP_LOGV(TAG, "No authorization token provided");
-  } else {
-    auth_header_ = "Bearer " + token_;
-    esp_http_client_set_header(client, "Authorization", auth_header_.c_str());
+  HttpResponse resp{-1, ""};
+  if (client == nullptr) {
+    ESP_LOGW(TAG, "HTTP client for %s could not be created", call.path.c_str());
+    return resp;
+  }
+  std::string auth;
+  if (!call.token.empty()) {
+    auth = "Bearer " + call.token;
+    esp_http_client_set_header(client, "Authorization", auth.c_str());
+  }
+  if (call.post) {
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_post_field(client, call.body.c_str(), call.body.length());
   }
   esp_err_t err = esp_http_client_perform(client);
   if (err != ESP_OK) {
-    ESP_LOGE(TAG, "HTTP GET failed: %s", esp_err_to_name(err));
+    // Normal while the server is away; the caller reports it.
+    ESP_LOGD(TAG, "HTTP %s %s failed: %s", call.post ? "POST" : "GET", call.path.c_str(), esp_err_to_name(err));
+  } else {
+    resp.status_code = esp_http_client_get_status_code(client);
   }
-
-  HttpResponse resp;
-  resp.status_code = esp_http_client_get_status_code(client);
-  // this->content_length = esp_http_client_get_content_length(client);
-
-  // ESP_LOGD(TAG, "GET Status = %d, content_length = %d", status, this->content_length);
-  // ESP_LOGD(TAG, "GET Response = %s", responseBuffer);
   esp_http_client_cleanup(client);
   if (responseBuffer.truncated)
-    ESP_LOGW(TAG, "HTTP response for %s truncated to %u bytes", path.c_str(), (unsigned) MAX_HTTP_RESPONSE_BYTES);
+    ESP_LOGW(TAG, "HTTP response for %s truncated to %u bytes", call.path.c_str(), (unsigned) MAX_HTTP_RESPONSE_BYTES);
   resp.body = std::move(responseBuffer.body);
   return resp;
 }

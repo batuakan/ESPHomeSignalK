@@ -4,8 +4,15 @@
 #include "esphome/core/application.h"
 #include "esphome/core/log.h"
 #include <algorithm>
+#include <chrono>
 #include <iterator>
 #include <regex>
+#ifdef USE_ESP32
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#else
+#include <thread>
+#endif
 // #include "esphome/components/wifi/wifi_component.h"
 
 #include "signalk.h"
@@ -38,6 +45,12 @@ static const uint32_t ACCESS_REQUEST_INTERVAL_MS = 2000;
 static const uint32_t ACCESS_REQUEST_REFUSED_RETRY_MS = 30000;
 // A pending request is polled every second; this many replies in a row that aren't understood drop it.
 static const uint32_t ACCESS_POLL_UNREADABLE_MAX = 30;
+// The HTTP worker ends after this long without a request, so a connected device doesn't keep its stack.
+static const uint32_t HTTP_WORKER_IDLE_MS = 30000;
+#ifdef USE_ESP32
+// esp_http_client with a TLS handshake (as the ESPHelm runtime's own HTTPS worker).
+static const uint32_t HTTP_WORKER_STACK = 8192;
+#endif
 
 /// Logs only the first characters of a secret.
 static std::string redact(const std::string &secret) {
@@ -129,6 +142,7 @@ void SignalK::loop() {
   }
   if (tls_trust().take_refused(fp))
     this->certificate_refused(fp);
+  this->poll_http();
   if (disconnected_event_.exchange(false)) {
     this->on_disconnected();
   }
@@ -484,6 +498,8 @@ void SignalK::update() {
   // chooses another) to pin again.
   if (tls_refused_)
     return;
+  if (http_busy())
+    return;  // its reply comes first
   if (prefered_access_method_ == SignalKPreferedAccessMethod::REQUEST_ACCESS) {
     if (this->request_access_state_ == SignalKRequestAccessState::HASTOKEN)
       this->validate_token();
@@ -559,7 +575,10 @@ void SignalK::login() {
   std::string msg;
   serializeJson(doc, msg);
   ESP_LOGD(TAG, "Trying to login as %s", this->user_name_.c_str());
-  auto response = post("/signalk/v1/auth/login", msg);
+  this->start_http(HttpJob::LOGIN, true, "/signalk/v1/auth/login", std::move(msg));
+}
+
+void SignalK::on_login_reply(const HttpResponse &response) {
   ESP_LOGD(TAG, "Login request response: HTTP %d", response.status_code);  // body holds the token
   if (response.status_code <= 0) {
     server_unreachable();
@@ -604,7 +623,10 @@ void SignalK::send_access_request() {
   serializeJson(doc, msg);
 
   ESP_LOGD(TAG, "Trying to request access: %s", msg.c_str());
-  auto response = post("/signalk/v1/access/requests", msg);
+  this->start_http(HttpJob::ACCESS_REQUEST, true, "/signalk/v1/access/requests", std::move(msg));
+}
+
+void SignalK::on_access_request_reply(const HttpResponse &response) {
   ESP_LOGD(TAG, "Access request response: %s", response.body.c_str());
   if (response.status_code <= 0) {
     server_unreachable();
@@ -628,7 +650,7 @@ void SignalK::send_access_request() {
       // Usually an earlier request of this device is still pending (from before a restart). Its link is
       // unknown, so the refusal's own link never gets a token: try again later, a new request is taken once
       // the earlier one is approved, denied or forgotten by the server.
-      next_access_request_at_ = now + ACCESS_REQUEST_REFUSED_RETRY_MS;
+      next_access_request_at_ = sk_millis() + ACCESS_REQUEST_REFUSED_RETRY_MS;
       ESP_LOGW(TAG, "Access request refused: %s. Approve or deny the earlier request in the SignalK admin UI",
                reply.message.empty() ? "no reason given" : reply.message.c_str());
       break;
@@ -663,13 +685,18 @@ void SignalK::poll_access_request() {
   }
   last_request_access_attempt = now;
 
-  auto response = get(request_access_href_);
+  this->start_http(HttpJob::ACCESS_POLL, false, request_access_href_);
+}
+
+void SignalK::on_access_poll_reply(const HttpResponse &response) {
   ESP_LOGD(TAG, "Access request status response: HTTP %d", response.status_code);  // body may hold the token
   if (response.status_code <= 0) {
     server_unreachable();
     return;
   }
 
+  if (request_access_state_ != SignalKRequestAccessState::PENDING)
+    return;  // decided meanwhile
   AccessReplyInfo reply = parse_access_reply(response.status_code, response.body);
   // A link that only ever gives replies we don't understand is as good as gone.
   if (reply.reply != AccessReply::UNREADABLE)
@@ -707,7 +734,10 @@ void SignalK::validate_token() {
   }
   last_validation_attempt = now;
   ESP_LOGD(TAG, "Validating token");
-  auto response = get("/signalk/v1/stream");
+  this->start_http(HttpJob::VALIDATE_TOKEN, false, "/signalk/v1/stream");
+}
+
+void SignalK::on_validate_reply(const HttpResponse &response) {
   ESP_LOGD(TAG, "Token validation response: HTTP %d", response.status_code);
   if (response.status_code == 426) {
     request_access_state_ = SignalKRequestAccessState::COMPLETED;
@@ -1073,6 +1103,8 @@ bool SignalK::publish_meta_delta(const std::string &path, JsonVariantConst meta)
 // a value, and writable paths often have none yet. So ask over HTTP, one subscriber per call.
 // Covers both the entities that subscribe to a path and the paths that are only published.
 void SignalK::sync_metadata() {
+  if (http_busy())
+    return;  // one request at a time; this runs again from loop()
   for (const auto *list : {&sensors_, &meta_sources_}) {
     for (auto *subscriber : *list) {
       if (!subscriber->needs_metadata_sync())
@@ -1081,20 +1113,37 @@ void SignalK::sync_metadata() {
         subscriber->set_metadata_synced();  // nothing to send, or a wildcard has no single metadata
         continue;
       }
-      if (!this->sync_metadata_of(subscriber)) {
-        metadata_next_attempt_at_ = sk_millis() + METADATA_RETRY_MS;
-      }
+      this->sync_metadata_of(subscriber);
       return;
     }
   }
 }
 
-bool SignalK::sync_metadata_of(SignalkSubscriber *subscriber) {
+void SignalK::sync_metadata_of(SignalkSubscriber *subscriber) {
   const std::string path = subscriber->get_path();
   std::string url_path = path;
   std::replace(url_path.begin(), url_path.end(), '.', '/');
+  if (this->start_http(HttpJob::METADATA, false, "/signalk/v1/api/vessels/self/" + url_path + "/meta"))
+    http_meta_path_ = path;
+  else
+    metadata_next_attempt_at_ = sk_millis() + METADATA_RETRY_MS;
+}
 
-  auto response = get("/signalk/v1/api/vessels/self/" + url_path + "/meta");
+void SignalK::on_metadata_reply(const HttpResponse &response) {
+  // The subscriber the request was for (looked up again: the reply comes in a later loop).
+  for (const auto *list : {&sensors_, &meta_sources_}) {
+    for (auto *subscriber : *list) {
+      if (subscriber->get_path() != http_meta_path_ || !subscriber->needs_metadata_sync())
+        continue;
+      if (!this->apply_metadata_reply(subscriber, response))
+        metadata_next_attempt_at_ = sk_millis() + METADATA_RETRY_MS;
+      return;
+    }
+  }
+}
+
+bool SignalK::apply_metadata_reply(SignalkSubscriber *subscriber, const HttpResponse &response) {
+  const std::string path = subscriber->get_path();
   JsonDocument server_meta;  // stays null when the server has no metadata for the path
   if (response.status_code == 200) {
     DeserializationError error = deserializeJson(server_meta, response.body);
@@ -1120,6 +1169,125 @@ bool SignalK::sync_metadata_of(SignalkSubscriber *subscriber) {
   }
   subscriber->set_metadata_synced();
   return true;
+}
+
+// -------- HTTP worker --------
+// The requests to the server (access request and its polling, the token check, login, metadata) run in a
+// task of their own, one at a time. On the main loop, looking up a server's name that isn't on the network
+// blocked for longer than the task watchdog allows: a device without a token restarted over and over while
+// its server was away. A slow server froze the screen too.
+
+bool SignalK::start_http(HttpJob job, bool post, const std::string &path, std::string body) {
+  if (http_job_ != HttpJob::NONE)
+    return false;
+  HttpCall call;
+  call.post = post;
+  call.base = base_url();
+  call.path = path;
+  call.body = std::move(body);
+  call.token = token_;
+  call.tls = tls_;
+  call.host = host_;
+  call.port = port_;
+  {
+    std::lock_guard<std::mutex> lock(http_mutex_);
+    if (!http_worker_running_) {
+#ifdef USE_ESP32
+      TaskHandle_t task = nullptr;
+      if (xTaskCreate(
+              [](void *self) {
+                static_cast<SignalK *>(self)->http_worker_run();
+                vTaskDelete(nullptr);
+              },
+              "signalk_http", HTTP_WORKER_STACK, this, 5, &task) != pdPASS) {
+        ESP_LOGW(TAG, "Not enough memory for the HTTP worker, trying again later");
+        return false;
+      }
+      http_task_ = task;
+#else
+      std::thread([this]() { this->http_worker_run(); }).detach();
+#endif
+      http_worker_running_ = true;
+    }
+    http_call_ = std::move(call);
+#ifdef USE_ESP32
+    xTaskNotifyGive(static_cast<TaskHandle_t>(http_task_));
+#else
+    http_cv_.notify_one();
+#endif
+  }
+  http_job_ = job;
+  http_base_ = base_url();
+  http_token_ = token_;
+  return true;
+}
+
+void SignalK::http_worker_run() {
+  for (;;) {
+    HttpCall call;
+    {
+#ifdef USE_ESP32
+      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(HTTP_WORKER_IDLE_MS));
+      std::unique_lock<std::mutex> lock(http_mutex_);
+#else
+      std::unique_lock<std::mutex> lock(http_mutex_);
+      http_cv_.wait_for(lock, std::chrono::milliseconds(HTTP_WORKER_IDLE_MS),
+                        [this]() { return http_call_.has_value(); });
+#endif
+      if (!http_call_.has_value()) {
+        // Idle: end. The next request starts the worker again.
+        http_worker_running_ = false;
+#ifdef USE_ESP32
+        http_task_ = nullptr;
+#endif
+        return;
+      }
+      call = std::move(*http_call_);
+      http_call_.reset();
+    }
+    HttpResponse reply = this->perform(call);
+    std::lock_guard<std::mutex> lock(http_mutex_);
+    http_reply_ = std::move(reply);
+  }
+}
+
+void SignalK::poll_http() {
+  if (http_job_ == HttpJob::NONE)
+    return;
+  std::optional<HttpResponse> reply;
+  {
+    std::lock_guard<std::mutex> lock(http_mutex_);
+    reply.swap(http_reply_);
+  }
+  if (!reply.has_value())
+    return;
+  const HttpJob job = http_job_;
+  http_job_ = HttpJob::NONE;
+  // Another server was chosen or forgotten, the token changed, or the server presented another certificate
+  // while the request was on its way: the reply is not about the server in use.
+  if (http_base_ != base_url() || http_token_ != token_ || tls_refused_) {
+    ESP_LOGD(TAG, "Dropped the reply of a request made before the server changed");
+    return;
+  }
+  switch (job) {
+    case HttpJob::LOGIN:
+      this->on_login_reply(*reply);
+      break;
+    case HttpJob::ACCESS_REQUEST:
+      this->on_access_request_reply(*reply);
+      break;
+    case HttpJob::ACCESS_POLL:
+      this->on_access_poll_reply(*reply);
+      break;
+    case HttpJob::VALIDATE_TOKEN:
+      this->on_validate_reply(*reply);
+      break;
+    case HttpJob::METADATA:
+      this->on_metadata_reply(*reply);
+      break;
+    case HttpJob::NONE:
+      break;
+  }
 }
 
 }  // namespace signalk

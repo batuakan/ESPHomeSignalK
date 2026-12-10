@@ -30,8 +30,7 @@ class SignalKEspIdf : public SignalK {
   bool send(const std::string &msg) override;
   bool is_connected() const override { return isconnected_; }
 
-  HttpResponse get(const std::string &path) override;
-  HttpResponse post(const std::string &path, const std::string &msg) override;
+  HttpResponse perform(const HttpCall &call) override;
 
   /// Runs in the esp_websocket_client task: only hands events and complete messages over.
   void handle_websocket_event(int32_t event_id, esp_websocket_event_data_t *data);
@@ -45,7 +44,7 @@ class SignalKEspIdf : public SignalK {
   SignalKMdnsEsp32 mdns_;
   esp_websocket_client_handle_t websocket_client{nullptr};
   bool isconnected_;
-  std::string auth_header_;
+  std::string auth_header_;  // the WebSocket's Authorization header (its config keeps a pointer)
 
   // Outgoing messages, from send() (main loop) to the sender task, oldest first.
   std::mutex outbox_mutex_;

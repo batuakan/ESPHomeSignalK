@@ -1,0 +1,25 @@
+# Host build for tools/e2e_silent.sh: a device without a token whose server accepts connections but never
+# answers. The main loop must keep running (the heartbeat below) while the access request waits.
+esphome:
+  name: sk-silent-e2e
+
+host:
+
+external_components:
+  - source:
+      type: local
+      path: ../../components
+    components: [signalk]
+
+logger:
+  level: DEBUG
+
+signalk:
+  id: sk
+  host: "127.0.0.1"
+  port: 3320
+
+interval:
+  - interval: 500ms
+    then:
+      - logger.log: "heartbeat"

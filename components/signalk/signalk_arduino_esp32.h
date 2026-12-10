@@ -20,8 +20,7 @@ class SignalKArduino : public SignalK {
   bool send(const std::string &msg) override;
   bool is_connected() const override { return isconnected_; }
 
-  HttpResponse get(const std::string &path) override;
-  HttpResponse post(const std::string &path, const std::string &msg) override;
+  HttpResponse perform(const HttpCall &call) override;
 
  private:
   SignalKMdnsEsp32 mdns_;
