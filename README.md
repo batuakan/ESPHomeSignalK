@@ -456,6 +456,14 @@ put_request action supports string, boolean and floating values. Below is an exa
           value: -10
 ```
 
+A plugin's PUT handler may take an object as its value. From C++, `put_request_json()` sends any JSON value:
+
+```cpp
+JsonDocument value;
+value["command"] = "sync";
+id(sk).put_request_json("navigation.racing.setStartTime", value.as<JsonVariantConst>());
+```
+
 ### Handling PUT requests on the device
 
 The device can also be the one that *answers* PUT requests: a PUT to a path sent by an app, a plugin

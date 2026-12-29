@@ -1021,6 +1021,18 @@ void SignalK::set_sensor_value(SignalkSubscriber *sensor, JsonVariant value) {
 }
 
 void SignalK::put_request(const std::string &path, const std::variant<double, std::string, bool> &value) {
+  JsonDocument v;
+  if (std::holds_alternative<double>(value)) {
+    v.set(std::get<double>(value));
+  } else if (std::holds_alternative<bool>(value)) {
+    v.set(std::get<bool>(value));
+  } else {
+    v.set(std::get<std::string>(value));
+  }
+  put_request_json(path, v.as<JsonVariantConst>());
+}
+
+void SignalK::put_request_json(const std::string &path, JsonVariantConst value) {
   if (!is_connected()) {
     return;
   }
@@ -1029,14 +1041,7 @@ void SignalK::put_request(const std::string &path, const std::variant<double, st
   doc["requestId"] = generate_requestid();
   JsonObject put = doc["put"].to<JsonObject>();
   put["path"] = path;
-
-  if (std::holds_alternative<double>(value)) {
-    put["value"] = std::get<double>(value);
-  } else if (std::holds_alternative<bool>(value)) {
-    put["value"] = std::get<bool>(value);
-  } else {
-    put["value"] = std::get<std::string>(value);
-  }
+  put["value"] = value;
 
   std::string output;
   serializeJson(doc, output);

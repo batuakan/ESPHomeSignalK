@@ -106,6 +106,8 @@ class SignalK : public PollingComponent {
   /// Sends a meta delta for `path`; returns false when it could not be sent.
   bool publish_meta_delta(const std::string &path, JsonVariantConst meta);
   void put_request(const std::string &path, const std::variant<double, std::string, bool> &value);
+  /// A PUT whose value is any JSON (an object or array too), e.g. {"command": "sync"} for a plugin's handler.
+  void put_request_json(const std::string &path, JsonVariantConst value);
 
   /// Handles PUTs for `path` on the device. The server forwards a PUT only to a client that has published
   /// the path with a `$source`, so publish it after every (re)connect (see add_on_connect_callback()).
