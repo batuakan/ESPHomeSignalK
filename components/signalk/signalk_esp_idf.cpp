@@ -39,8 +39,7 @@ static bool sha256(const unsigned char *data, size_t len, Fingerprint &out) {
   return mbedtls_sha256(data, len, out.data(), 0) == 0;
 #else
   size_t got = 0;
-  return psa_hash_compute(PSA_ALG_SHA_256, data, len, out.data(), out.size(), &got) == PSA_SUCCESS &&
-         got == out.size();
+  return psa_hash_compute(PSA_ALG_SHA_256, data, len, out.data(), out.size(), &got) == PSA_SUCCESS && got == out.size();
 #endif
 }
 
