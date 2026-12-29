@@ -2,7 +2,13 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_http_client.h"
+// mbedTLS 4 (ESP-IDF 6) keeps its per-algorithm headers private: the certificate is hashed with PSA there.
+#if __has_include("mbedtls/sha256.h")
 #include "mbedtls/sha256.h"
+#define SIGNALK_SHA256_LEGACY 1
+#else
+#include "psa/crypto.h"
+#endif
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 #include <algorithm>
@@ -26,6 +32,17 @@ static const int HTTPS_TIMEOUT_MS = 5000;
 
 // -------- Certificate pinning --------
 
+/// SHA-256 of the certificate's DER bytes. On ESP-IDF 6 the TLS stack has initialised PSA before
+/// any handshake reaches the verify callback.
+static bool sha256(const unsigned char *data, size_t len, Fingerprint &out) {
+#ifdef SIGNALK_SHA256_LEGACY
+  return mbedtls_sha256(data, len, out.data(), 0) == 0;
+#else
+  size_t got = 0;
+  return psa_hash_compute(PSA_ALG_SHA_256, data, len, out.data(), out.size(), &got) == PSA_SUCCESS && got == out.size();
+#endif
+}
+
 /// mbedTLS calls this for each certificate the server presents, its own last (depth 0). Only that one decides:
 /// it must be the pinned certificate (or becomes it, see TlsTrust). The flags mbedTLS sets (not signed by a
 /// trusted CA, the name, SHA-1) are expected for signalk-server's self-signed certificate and are replaced.
@@ -35,7 +52,7 @@ static int verify_pinned(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *
     return 0;
   }
   Fingerprint got{};
-  if (crt == nullptr || mbedtls_sha256(crt->raw.p, crt->raw.len, got.data(), 0) != 0) {
+  if (crt == nullptr || !sha256(crt->raw.p, crt->raw.len, got)) {
     *flags = MBEDTLS_X509_BADCERT_OTHER;
     return 0;
   }
