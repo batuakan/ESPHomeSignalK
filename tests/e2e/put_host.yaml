@@ -1,6 +1,17 @@
 # Host build for tools/e2e_put.sh: a device that handles PUTs, run against a local signalk-server.
 esphome:
   name: sk-put-e2e
+  on_boot:
+    priority: -100
+    then:
+      # Takes an object PUT and publishes what it got, for put_request_json below.
+      - lambda: |-
+          id(sk).add_put_handler("test.put.object", [](const std::string &, JsonVariantConst v)
+                                     -> std::optional<esphome::signalk::PutReply> {
+            id(sk).publish_delta("test.put.objectCommand", std::string(v["command"] | "none"));
+            id(sk).publish_delta("test.put.objectDelta", v["delta"] | -1.0);
+            return esphome::signalk::PutReply{200, "object"};
+          });
 
 host:
 
@@ -31,7 +42,25 @@ signalk:
         type: boolean
         value: !lambda "return false;"
     - switch.turn_off: e2e_switch
+    - signalk.publish_delta:
+        id: sk
+        path: "test.put.object"
+        type: string
+        value: ""
+    - signalk.publish_delta:
+        id: sk
+        path: "test.put.send"
+        value: 0.0
   on_put:
+    # The device sends an object PUT of its own (put_request_json), which comes back to the handler above.
+    - path: "test.put.send"
+      type: number
+      then:
+        - lambda: |-
+            JsonDocument d;
+            d["command"] = "sync";
+            d["delta"] = x;
+            id(sk).put_request_json("test.put.object", d.as<JsonVariantConst>());
     - path: "test.put.steps"
       type: number
       then:

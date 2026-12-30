@@ -82,6 +82,11 @@ put test.put.switch true 200
 sleep 0.5
 [[ "$(value test.put.switch)" == "true" ]] && echo "ok   switch is on" || { echo "FAIL switch is $(value test.put.switch)"; fail=1; }
 put test.put.nobody 1 405
+put test.put.send 60 200
+sleep 1
+[[ "$(value test.put.objectCommand)" == '"sync"' && "$(value test.put.objectDelta)" == "60" ]] &&
+  echo "ok   the device's own object PUT arrived whole" ||
+  { echo "FAIL object PUT: command $(value test.put.objectCommand), delta $(value test.put.objectDelta)"; fail=1; }
 
 if [[ $fail -ne 0 ]]; then
   echo "--- device log"; tail -30 "$WORK/device.log"
