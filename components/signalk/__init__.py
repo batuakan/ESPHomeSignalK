@@ -152,8 +152,8 @@ UNIT = {
     "hours": Unit.UNIT_HOURS,
     "days": Unit.UNIT_DAYS,
     # Volume
-    "liters": Unit.UNIT_LITERS,
     "cubic_meters": Unit.UNIT_CUBIC_METERS,
+    "liters": Unit.UNIT_LITERS,
     "gallons": Unit.UNIT_GALLONS,
 }
 
@@ -181,7 +181,7 @@ _SI_UNITS = {
     "m/s": ("meters_per_second", "knots", "kilometers_per_hour", "miles_per_hour"),
     "K": ("kelvin", "celsius", "fahrenheit"),
     "s": ("seconds", "minutes", "hours", "days"),
-    "m3": ("liters", "cubic_meters", "gallons"),
+    "m3": ("cubic_meters", "liters", "gallons"),
 }
 UNIT_SI = {unit: si for si, units in _SI_UNITS.items() for unit in units}
 

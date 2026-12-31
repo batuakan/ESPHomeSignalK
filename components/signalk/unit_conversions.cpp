@@ -92,10 +92,10 @@ float convert_from_base(float value, Unit targetUnit) {
       return seconds_to_days(value);
 
     // Volume
-    case UNIT_CUBIC_METERS:
-      return liters_to_cubic_meters(value);
+    case UNIT_LITERS:
+      return cubic_meters_to_liters(value);
     case UNIT_GALLONS:
-      return liters_to_gallons(value);
+      return cubic_meters_to_gallons(value);
 
     default:
       return value;
@@ -190,10 +190,10 @@ float convert_to_base(float value, Unit sourceUnit) {
       return days_to_seconds(value);
 
     // Volume
-    case UNIT_CUBIC_METERS:
-      return cubic_meters_to_liters(value);
+    case UNIT_LITERS:
+      return liters_to_cubic_meters(value);
     case UNIT_GALLONS:
-      return gallons_to_liters(value);
+      return gallons_to_cubic_meters(value);
 
     default:
       return value;
@@ -275,9 +275,9 @@ float seconds_to_hours(float seconds) { return seconds / 3600.0; }
 float seconds_to_days(float seconds) { return seconds / 86400.0; }
 
 // Volume
-float liters_to_cubic_meters(float liters) { return liters / 1000.0; }
+float cubic_meters_to_liters(float cubic_meters) { return cubic_meters * 1000.0; }
 
-float liters_to_gallons(float liters) { return liters * 0.264172; }
+float cubic_meters_to_gallons(float cubic_meters) { return cubic_meters * 264.172052; }  // US gallons
 
 ///
 /// Convert to base
@@ -348,8 +348,8 @@ float hours_to_seconds(float hours) { return hours * 3600.0; }
 float days_to_seconds(float days) { return days * 86400.0; }
 
 // Volume
-float cubic_meters_to_liters(float cubic_meters) { return cubic_meters * 1000.0; }
-float gallons_to_liters(float gallons) { return gallons / 0.264172; }
+float liters_to_cubic_meters(float liters) { return liters / 1000.0; }
+float gallons_to_cubic_meters(float gallons) { return gallons / 264.172052; }  // US gallons
 
 }  // namespace signalk
 }  // namespace esphome

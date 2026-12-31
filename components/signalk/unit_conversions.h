@@ -84,8 +84,8 @@ typedef enum {
   UNIT_DAYS,
 
   // Volume
-  UNIT_LITERS,  // BASE
-  UNIT_CUBIC_METERS,
+  UNIT_CUBIC_METERS,  // BASE (SignalK's volumes are m3)
+  UNIT_LITERS,
   UNIT_GALLONS
 
 } Unit;
@@ -148,8 +148,8 @@ float seconds_to_hours(float seconds);
 float seconds_to_days(float seconds);
 
 // Volume
-float liters_to_cubic_meters(float liters);
-float liters_to_gallons(float liters);
+float cubic_meters_to_liters(float cubic_meters);
+float cubic_meters_to_gallons(float cubic_meters);
 
 ///
 /// Convert to base
@@ -220,8 +220,8 @@ float hours_to_seconds(float hours);
 float days_to_seconds(float days);
 
 // Volume
-float cubic_meters_to_liters(float cubic_meters);
-float gallons_to_liters(float gallons);
+float liters_to_cubic_meters(float liters);
+float gallons_to_cubic_meters(float gallons);
 
 }  // namespace signalk
 }  // namespace esphome
